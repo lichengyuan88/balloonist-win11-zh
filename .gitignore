@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Portable runtime (shipped in Release zip, not in source repo)
+python/
+data/
+*.zip
+*.log
+logs/
+
+# Local config / secrets
+.env
+!.env.example
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
