@@ -117,6 +117,12 @@
                     <option value="qwen3_vl_30b_a3b" data-i18n="provider.qwen3_vl_30b_a3b">Qwen3-VL-30B-A3B-Instruct (可选云 VLM)</option>
                   </select>
                 </label>
+                <div class="local-vlm-control">
+                  <label class="check-control">
+                    <input id="dimensions-only" name="dimensions_only" type="checkbox" checked />
+                    <span data-i18n="engine.dimensionsOnly">只识别尺寸（说明栏/标题栏不识别）</span>
+                  </label>
+                </div>
                 <div id="vlm-crop-reread-wrap" class="local-vlm-control" hidden>
                   <label class="check-control">
                     <input id="vlm-crop-reread-toggle" type="checkbox" />
@@ -218,7 +224,7 @@
           </div>
           <a id="admin-nav-link" class="icon-button" href="/admin" data-i18n="admin.nav" hidden>运营后台</a>
           <a id="help-nav-link" class="icon-button primary" href="/help" aria-label="打开使用帮助与隐私政策" data-i18n="help.nav" data-i18n-aria-label="help.navAria">使用帮助</a>
-          <a class="nav-github nav-github--compact" href="https://github.com/wxseo/balloonist" target="_blank" rel="noopener noreferrer" aria-label="Balloonist · GitHub" title="Balloonist · GitHub">
+          <a class="nav-github nav-github--compact" href="https://github.com/lichengyuan88/balloonist-win11-zh" target="_blank" rel="noopener noreferrer" aria-label="中文气泡图工具 · GitHub" title="中文气泡图工具 · GitHub">
             <span class="nav-github-icon" aria-hidden="true"></span>
             <span class="nav-github-label">GitHub</span>
           </a>

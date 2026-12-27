@@ -1475,6 +1475,7 @@ async function startRecognition({ sampleExperience = false, replaceSample = fals
   appendCheckbox(formData, "use_doc_orientation_classify", "#use-doc-orientation");
   appendCheckbox(formData, "use_doc_unwarping", "#use-doc-unwarping");
   appendCheckbox(formData, "use_textline_orientation", "#use-textline-orientation");
+  appendCheckbox(formData, "dimensions_only", "#dimensions-only");
   formData.append("sample_experience", String(sampleExperience));
   formData.append("replace_sample", String(replaceSample));
 

@@ -573,9 +573,13 @@ def process_drawing(
     ocr_items = recover_visual_gdt_symbols(ocr_items, page_image_map)
     ocr_items = recover_local_diameter_symbols(ocr_items, page_image_map)
     ocr_items = assign_layout_blocks(ocr_items, segmentation_regions_by_page)
-    dimensions = extract_dimensions(ocr_items)
-    tolerances = extract_tolerances(ocr_items)
-    gdt_candidates = extract_gdt_candidates(ocr_items, segmentation_regions_by_page)
+    dimensions_only = bool(options.rules.dimensions_only)
+    diagnostics["dimensions_only"] = dimensions_only
+    dimensions = extract_dimensions(ocr_items, dimensions_only=dimensions_only)
+    tolerances = extract_tolerances(ocr_items, dimensions_only=dimensions_only)
+    gdt_candidates = extract_gdt_candidates(
+        ocr_items, segmentation_regions_by_page, dimensions_only=dimensions_only
+    )
     apply_candidate_text_orientations(gdt_candidates, page_image_map)
     selected_hits = [candidate_to_hit(candidate) for candidate in gdt_candidates if candidate.status == "selected"]
     # Phase 2.3: Merge dedicated FCF cell-split hits for raster pages

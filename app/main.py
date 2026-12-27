@@ -498,6 +498,7 @@ async def process_upload(
     expand_quantity: bool = Form(False),
     exclude_reference: bool = Form(False),
     exclude_basic: bool = Form(False),
+    dimensions_only: bool = Form(True),
     protected_areas: Annotated[str | None, Form()] = None,
     project_id: str = Form("default"),
     sample_experience: bool = Form(False),
@@ -574,6 +575,7 @@ async def process_upload(
             expand_quantity=expand_quantity,
             exclude_reference=exclude_reference,
             exclude_basic=exclude_basic,
+            dimensions_only=dimensions_only,
             protected_areas=parsed_protected_areas,
             project_id=(project_id or "default").strip() or "default",
         ),
@@ -804,6 +806,14 @@ def get_job(job_id: str, user: Annotated[CurrentUser, Depends(require_app_user)]
     return job_response(record)
 
 
+def job_dimensions_only(record: JobRecord) -> bool:
+    """Per-job dimensions-only flag recorded in diagnostics (default on, v1.3)."""
+    diagnostics = record.result.diagnostics if record.result else {}
+    if isinstance(diagnostics, dict) and "dimensions_only" in diagnostics:
+        return bool(diagnostics["dimensions_only"])
+    return True
+
+
 def v2_items_for_record(record: JobRecord):
     if record.result is None:
         return []
@@ -820,7 +830,7 @@ def v2_items_for_record(record: JobRecord):
     elif record.result.inspection_items_v2:
         return [item.model_copy(deep=True) for item in record.result.inspection_items_v2]
     else:
-        hits = supplement_engineering_note_hits(record.result.ocr_items, record.result.gdt_dimensions)
+        hits = supplement_engineering_note_hits(record.result.ocr_items, record.result.gdt_dimensions, dimensions_only=job_dimensions_only(record))
     return inspection_items_from_hits(hits, page_sizes_from_artifacts(record.result.page_artifacts))
 
 
@@ -1340,7 +1350,7 @@ def job_response(record: JobRecord) -> ProcessResponse:
     elif "characteristics" in state:
         gdt_dimensions = gdt_from_characteristics([Characteristic.model_validate(item) for item in state["characteristics"]])
     else:
-        gdt_dimensions = supplement_engineering_note_hits(result.ocr_items, result.gdt_dimensions)
+        gdt_dimensions = supplement_engineering_note_hits(result.ocr_items, result.gdt_dimensions, dimensions_only=job_dimensions_only(record))
     characteristics = characteristics_from_gdt(gdt_dimensions)
     note_count = sum(1 for item in characteristics if item.type == "note")
     dimension_count = sum(1 for item in characteristics if item.type == "dimension")
@@ -1395,7 +1405,7 @@ def download_excel(
     elif record.result and "characteristics" in state:
         final_hits = gdt_from_characteristics([Characteristic.model_validate(item) for item in state["characteristics"]])
     elif record.result:
-        final_hits = supplement_engineering_note_hits(record.result.ocr_items, record.result.gdt_dimensions)
+        final_hits = supplement_engineering_note_hits(record.result.ocr_items, record.result.gdt_dimensions, dimensions_only=job_dimensions_only(record))
     else:
         final_hits = []
 
@@ -1799,6 +1809,7 @@ async def create_batch_jobs(
     expand_quantity: bool = Form(False),
     exclude_reference: bool = Form(False),
     exclude_basic: bool = Form(False),
+    dimensions_only: bool = Form(True),
     project_id: str = Form("default"),
 ) -> dict[str, object]:
     """Create a batch of drawing OCR jobs and dispatch them into the processing queue."""
@@ -1822,6 +1833,7 @@ async def create_batch_jobs(
             expand_quantity=expand_quantity,
             exclude_reference=exclude_reference,
             exclude_basic=exclude_basic,
+            dimensions_only=dimensions_only,
             project_id=(project_id or "default").strip() or "default",
         ),
     )
@@ -1957,7 +1969,7 @@ def export_batch_zip(
         elif "characteristics" in state:
             final_hits = gdt_from_characteristics([Characteristic.model_validate(item) for item in state["characteristics"]])
         else:
-            final_hits = supplement_engineering_note_hits(jrec.result.ocr_items, jrec.result.gdt_dimensions)
+            final_hits = supplement_engineering_note_hits(jrec.result.ocr_items, jrec.result.gdt_dimensions, dimensions_only=job_dimensions_only(jrec))
 
         if not allow_unresolved_red:
             red_blockers = [

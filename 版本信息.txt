@@ -1,6 +1,6 @@
 ﻿Balloonist Win11 便携版（中文版）
-包版本: v1.2 中文版
-打包日期: 2026-12-25
+包版本: v1.3 中文版
+打包日期: 2026-12-27
 原项目: wxseo/balloonist (Apache-2.0)，本包为中文化修改版
 上游 commit: 6f4e7fb3e977687f8de16f4a731a2167d9533433
 Python: 3.11.9 embeddable amd64
@@ -11,4 +11,7 @@ Python: 3.11.9 embeddable amd64
   专业术语（GD&T、OCR、VLM、ECN、PPAP、AS9102、FAI 等）保留原文。
 v1.1 修复保留: VC++ DLL 本地部署、单实例锁、纯 ASCII bat、data 可写探针、
   日志落盘、瘦身体积。
+v1.3 更新: 默认只识别尺寸（说明栏/标题栏不生成气泡，识别方案菜单可关）；
+  尺寸 OCR 混淆纠错（O/0、l/1、±、角度、小数点、计数孔直径）；
+  GitHub 按钮指向 lichengyuan88/balloonist-win11-zh。
 数据目录: data\（升级时把旧版 data 整个复制过来即可）

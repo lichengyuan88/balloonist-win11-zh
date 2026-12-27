@@ -164,9 +164,37 @@ ENGINEERING_NOTE_HEADER_RE = re.compile(
 NUMBERED_ENGINEERING_NOTE_RE = re.compile(r"^\s*(?P<number>\d{1,2})\s*[.)、．]\s*(?P<body>\S.*)$")
 
 
-def extract_dimensions(items: list[TextBox]) -> list[DimensionHit]:
+# Title-block / notes / property lines that must never become dimension balloons
+# in dimensions-only mode (v1.3). Keyword-based because layout block assignment
+# is unreliable on small raster drawings (everything lands in "body").
+# Dimension callouts that merely contain letters (2xØ10, M6 thread, Ra 3.2)
+# do not match any of these patterns.
+TITLE_OR_NOTE_TEXT_RE = re.compile(
+    r"MATER[1I]AL|SCALE\s*1\s*[:：/]|DWG\.?\s*NO|DRAWING\s*NO|DRAWN|CHECKED|APPROVED|"
+    r"DESIGNED|COMPANY|DENSITY|VOLUME|AREA\s*[:：]|WEIGHT|MASS\s*[:：]|"
+    r"UNLESS\s*OTHERWISE|INTERPRET\s*DRAWING|REMOVE\s*ALL\s*BURRS|"
+    r"材料|比例|图号|审核|校对|设计|批准|公司|重量|密度|体积|面积|"
+    r"技术要求|技术说明|未注公差|去毛刺|锐边倒钝",
+    re.IGNORECASE,
+)
+
+
+NOTE_CATEGORIES = {"process_note", "inspection_note", "datum_note"}
+
+
+def is_title_or_note_text(text: str) -> bool:
+    """True for title-block fields, notes paragraphs and mass-property lines."""
+    compact = re.sub(r"\s+", "", text or "")
+    return bool(TITLE_OR_NOTE_TEXT_RE.search(compact)) or bool(
+        TITLE_OR_NOTE_TEXT_RE.search(text or "")
+    )
+
+
+def extract_dimensions(items: list[TextBox], *, dimensions_only: bool = False) -> list[DimensionHit]:
     hits: list[DimensionHit] = []
     for item in items:
+        if dimensions_only and is_title_or_note_text(item.text):
+            continue
         for pattern in (DIAMETER_RE, RADIUS_RE, ANGLE_RE, LINEAR_RE):
             for match in pattern.finditer(item.text):
                 unit = match.groupdict().get("unit") or ("deg" if pattern is ANGLE_RE else None)
@@ -183,9 +211,11 @@ def extract_dimensions(items: list[TextBox]) -> list[DimensionHit]:
     return dedupe_dimensions(hits)
 
 
-def extract_tolerances(items: list[TextBox]) -> list[ToleranceHit]:
+def extract_tolerances(items: list[TextBox], *, dimensions_only: bool = False) -> list[ToleranceHit]:
     hits: list[ToleranceHit] = []
     for item in items:
+        if dimensions_only and is_title_or_note_text(item.text):
+            continue
         for match in STACKED_RE.finditer(item.text):
             hits.append(
                 ToleranceHit(
@@ -255,7 +285,13 @@ def extract_gdt_dimensions(
 def supplement_engineering_note_hits(
     items: list[TextBox],
     hits: list[GdtDimensionHit],
+    *,
+    dimensions_only: bool = True,
 ) -> list[GdtDimensionHit]:
+    # v1.3 default: notes/title text never supplements the balloon list.
+    if dimensions_only:
+        kept = [hit.model_copy(deep=True) for hit in hits if hit.category not in NOTE_CATEGORIES]
+        return number_gdt_hits(dedupe_gdt_dimensions(kept))
     note_candidates, _ = extract_engineering_note_candidates(items)
     combined = [hit.model_copy(deep=True) for hit in hits]
     combined.extend(candidate_to_hit(candidate) for candidate in note_candidates)
@@ -265,6 +301,8 @@ def supplement_engineering_note_hits(
 def extract_gdt_candidates(
     items: list[TextBox],
     segmentation_regions_by_page: dict[int, list[SegmentationRegion]] | None = None,
+    *,
+    dimensions_only: bool = False,
 ) -> list[GdtCandidate]:
     candidates: list[GdtCandidate] = []
     items = [
@@ -272,10 +310,38 @@ def extract_gdt_candidates(
         for item in items
     ]
     engineering_notes, consumed_items = extract_engineering_note_candidates(items)
-    candidates.extend(engineering_notes)
-    candidates.extend(extract_fit_dimension_candidates(items))
-    candidates.extend(extract_surface_roughness_candidates(items))
-    candidates.extend(extract_metric_thread_candidates(items))
+    if dimensions_only:
+        # Notes stay consumed (their numbers must not leak into dimension rules)
+        # but produce no balloons / inspection rows.
+        for note in engineering_notes:
+            candidates.append(
+                note.model_copy(
+                    update={
+                        "status": "rejected",
+                        "score": 0,
+                        "reasons": ["只识别尺寸：图纸说明栏不识别"],
+                    }
+                )
+            )
+        # Title-block / property lines are consumed up front so fragments of
+        # them (e.g. a datum-chain reading of "MATERIAL: AL ...") cannot win.
+        for item in items:
+            if id(item) in consumed_items:
+                continue
+            # Text keywords only: layout block labels misclassify real
+            # dimensions on rotated/small drawings, so do not reject by block.
+            if is_title_or_note_text(item.text):
+                consumed_items.add(id(item))
+                candidates.append(
+                    rejected_candidate(item, item.text, "skipped_text", ["只识别尺寸：标题栏/说明栏不识别"])
+                )
+    else:
+        candidates.extend(engineering_notes)
+    # Special callout extractors see only non-title items in dimensions-only mode.
+    special_items = [item for item in items if id(item) not in consumed_items] if dimensions_only else items
+    candidates.extend(extract_fit_dimension_candidates(special_items))
+    candidates.extend(extract_surface_roughness_candidates(special_items))
+    candidates.extend(extract_metric_thread_candidates(special_items))
     # A bare thread callout ("M8", "M8x1.25-6H") is fully explained; keep "8x1.25" out of the linear rules.
     consumed_items.update(
         id(item) for item in items if SIMPLE_METRIC_THREAD_RE.fullmatch(normalize_ocr_text(item.text))
@@ -2116,9 +2182,42 @@ LEADING_DIM_LINE_DASH_RE = re.compile(
 )
 
 
+# v1.3 dimension-context OCR confusion repairs. Each rule only fires inside a
+# numeric/dimension token so ordinary words (e.g. "HOLE", "SCALE") are untouched.
+_DIM_O_AS_ZERO_RE = re.compile(r"(?<![A-Za-z])[Oo](?=\.\d)|(?<=\d)[Oo](?=\d)|(?<=[±+\-])[Oo](?=\.\d)")
+_DIM_L_AS_ONE_RE = re.compile(r"(?<![A-Za-z])[lI|](?=\d)|(?<=\d)[lI|](?=[\d.])|(?<=[ΦφØ⌀Rr])[lI|](?=\d)")
+_DIM_DECIMAL_DOT_RE = re.compile(r"(?<=\d)[·。](?=\d)")
+_DIM_PLUS_MINUS_RE = re.compile(r"\+\s*/\s*[-−]|(?<=\d)\s*土\s*(?=[\d.])")
+_DIM_DEGREE_RE = re.compile(r"(?<=\d)\s*[º˚](?![A-Za-z])|(?<=\d)o(?=\s*(?:±|$))")
+_DIM_LEADING_ZERO_RE = re.compile(r"([ΦφØ⌀Rr])0(?=[1-9])")
+
+
+def repair_dimension_ocr_confusions(text: str) -> str:
+    """Fix O/0, l/1, ±, degree and decimal-point misreads inside dimension tokens.
+
+    Examples: "75.5±O.1" -> "75.5±0.1", "Øl2.00" -> "Ø12.00",
+    "45º" -> "45°", "12·50" -> "12.50", "Ø06.5" -> "Ø6.5".
+    """
+    cleaned = _DIM_PLUS_MINUS_RE.sub("±", text)
+    cleaned = _DIM_DECIMAL_DOT_RE.sub(".", cleaned)
+    cleaned = _DIM_O_AS_ZERO_RE.sub("0", cleaned)
+    cleaned = _DIM_L_AS_ONE_RE.sub("1", cleaned)
+    cleaned = _DIM_DEGREE_RE.sub("°", cleaned)
+    cleaned = _DIM_LEADING_ZERO_RE.sub(r"\1", cleaned)
+    cleaned = re.sub(
+        r"(\d+\s*[xX×]\s*)0(?=[1-9]\d*(?:[.,]\d+)?\s*(?:THRU|±|$))",
+        r"\1Φ",
+        cleaned,
+    )
+    # Counted-hole diameter misread as letter O/Q: "4×O6.5THRU" -> "4×Φ6.5THRU".
+    cleaned = re.sub(r"(\d+\s*[xX×]\s*)[OQ](?=\d)", r"\1Φ", cleaned)
+    return cleaned
+
+
 def normalize_ocr_symbol_aliases(text: str) -> str:
     """Repair common single-token OCR misreads of engineering symbols before rule extraction."""
-    cleaned = OCR_ARROW_EDGE_RE.sub("", text)
+    cleaned = repair_dimension_ocr_confusions(text)
+    cleaned = OCR_ARROW_EDGE_RE.sub("", cleaned)
     cleaned = TRAILING_DIM_LINE_DASH_RE.sub("", cleaned)
     cleaned = LEADING_DIM_LINE_DASH_RE.sub("", cleaned)
     ref_match = REF_SUFFIX_ALIAS_RE.fullmatch(cleaned)

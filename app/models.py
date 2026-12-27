@@ -32,6 +32,9 @@ class RuleOptions(BaseModel):
     expand_quantity: bool = False
     exclude_reference: bool = False
     exclude_basic: bool = False
+    # v1.3: default to dimension callouts only; title-block / notes text must not
+    # become balloons or inspection rows. Users can turn this off in the UI.
+    dimensions_only: bool = True
     protected_areas: list[dict[str, Any]] = Field(default_factory=list)
     project_id: str = "default"
 
