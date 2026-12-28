@@ -228,6 +228,9 @@ const viewOriginalButton = document.querySelector("#view-original");
 const viewOcrButton = document.querySelector("#view-ocr");
 const toggleBubbles = document.querySelector("#toggle-bubbles");
 const toggleBorders = document.querySelector("#toggle-borders");
+const toggleRecognitionBoxesButton = document.querySelector("#toggle-recognition-boxes");
+const toggleRecognitionBoxesLabel = document.querySelector("#toggle-recognition-boxes-label");
+let recognitionBoxesVisible = window.localStorage.getItem("drawingOcrShowRecognitionBoxes") !== "false";
 const toggleDiagnostics = document.querySelector("#toggle-diagnostics");
 const diagnosticLegend = document.querySelector(".diagnostic-legend");
 const manualAnnotationToggle = document.querySelector("#manual-annotation-toggle");
@@ -7042,6 +7045,7 @@ function fitCanvasToViewport(mode = nextFitMode) {
   setZoom(nextZoom);
   nextFitMode = mode === "width" ? "height" : "width";
   updateFitCanvasButton();
+  updateRecognitionBoxesButton();
   window.requestAnimationFrame(() => {
     centerCanvasFigure(figure);
   });
@@ -7132,9 +7136,21 @@ function clampZoom(value) {
   return Math.min(4, Math.max(0.25, Number(value) || 1));
 }
 
+function updateRecognitionBoxesButton() {
+  if (!toggleRecognitionBoxesButton) return;
+  toggleRecognitionBoxesButton.setAttribute("aria-pressed", String(recognitionBoxesVisible));
+  toggleRecognitionBoxesButton.title = t("canvas.boxesTitle");
+  if (toggleRecognitionBoxesLabel) {
+    toggleRecognitionBoxesLabel.textContent = t(recognitionBoxesVisible ? "canvas.boxesShow" : "canvas.boxesHide");
+  }
+}
+
 function applyCanvasToggles() {
   document.body.classList.toggle("hide-bubbles", !toggleBubbles.checked);
-  document.body.classList.toggle("hide-borders", !toggleBorders.checked);
+  // Screen-only: the toolbar button hides green recognition boxes without
+  // touching toggleBorders, so bubble-drawing export keeps its old behavior.
+  document.body.classList.toggle("hide-borders", !toggleBorders.checked || !recognitionBoxesVisible);
+  updateRecognitionBoxesButton();
   const diagnosticsVisible = Boolean(toggleDiagnostics?.checked);
   document.body.classList.toggle("hide-diagnostics", !diagnosticsVisible);
   if (diagnosticLegend) diagnosticLegend.hidden = !diagnosticsVisible;
@@ -7904,6 +7920,11 @@ toggleBorders.addEventListener("change", () => {
   pushAnnotationHistorySnapshot(previousState);
   applyCanvasToggles();
   scheduleAnnotationStateSave();
+});
+toggleRecognitionBoxesButton?.addEventListener("click", () => {
+  recognitionBoxesVisible = !recognitionBoxesVisible;
+  window.localStorage.setItem("drawingOcrShowRecognitionBoxes", String(recognitionBoxesVisible));
+  applyCanvasToggles();
 });
 toggleDiagnostics?.addEventListener("change", () => {
   window.localStorage.setItem("drawingOcrDiagnostics", String(toggleDiagnostics.checked));
