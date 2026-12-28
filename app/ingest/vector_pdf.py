@@ -189,6 +189,38 @@ def _line_angle_deg(line_dir: tuple[float, float] | list[float] | None) -> float
     return round(angle, 2)
 
 
+def _rotated_bbox(page: pymupdf.Page, bbox: list[float] | tuple[float, ...], scale: float) -> list[float]:
+    """Map an unrotated PyMuPDF bbox into rendered-image pixel coordinates.
+
+    PyMuPDF span/annot/drawing bboxes live in unrotated mediabox space, while
+    the page image is rendered with /Rotate applied (e.g. A3 sheets stored
+    portrait with rotation 270 render landscape). Without this transform every
+    bbox lands in the wrong axis system: x compressed to the left, y running
+    past the bottom of the sheet.
+    """
+    x0, y0, x1, y1 = (float(v) for v in bbox)
+    matrix = page.rotation_matrix
+    corners = [
+        pymupdf.Point(x, y) * matrix
+        for x, y in ((x0, y0), (x1, y0), (x0, y1), (x1, y1))
+    ]
+    return [
+        round(min(c.x for c in corners) * scale, 2),
+        round(min(c.y for c in corners) * scale, 2),
+        round(max(c.x for c in corners) * scale, 2),
+        round(max(c.y for c in corners) * scale, 2),
+    ]
+
+
+def _rotated_line_angle(page: pymupdf.Page, line_dir) -> float:
+    if not line_dir or len(line_dir) < 2:
+        return 0.0
+    matrix = page.rotation_matrix
+    linear = pymupdf.Matrix(matrix.a, matrix.b, matrix.c, matrix.d, 0, 0)
+    point = pymupdf.Point(float(line_dir[0]), float(line_dir[1])) * linear
+    return _line_angle_deg((point.x, point.y))
+
+
 def _extract_vector_rectangles(page: pymupdf.Page, scale: float) -> tuple[int, list[list[float]]]:
     """Extract drawing count and closed small-to-medium rectangles (for basic dimension boxes)."""
     drawings = page.get_drawings()
@@ -201,10 +233,7 @@ def _extract_vector_rectangles(page: pymupdf.Page, scale: float) -> tuple[int, l
         rect = item.get("rect")
         if rect is None:
             continue
-        x1 = float(rect.x0) * scale
-        y1 = float(rect.y0) * scale
-        x2 = float(rect.x1) * scale
-        y2 = float(rect.y1) * scale
+        x1, y1, x2, y2 = _rotated_bbox(page, [rect.x0, rect.y0, rect.x1, rect.y1], scale)
         w = x2 - x1
         h = y2 - y1
         if w < 10.0 or h < 8.0:
@@ -319,6 +348,33 @@ def _fuse_and_deduplicate_layers(items: list[ExtractedPdfText]) -> list[Extracte
     return fused
 
 
+STRONG_DIMENSION_RE = re.compile(
+    r"\d\s*±\s*\d|[⌀ØΦφ]\s*\d|\bR\s*\d|\bM\d+(?:[.,]\d+)?(?:\s*[x×]\s*\d|\s*-\s*\d)|"
+    r"\d+(?:[.,]\d+)?\s*°|\d+\s*[xX×]\s*[⌀ØΦφRr]?\s*\d|\+\s*0[.,]\d+\s*[-−/]|"
+    r"^\s*[⌀ØΦφRr]?\s*\d{1,4}[.,]\d{1,3}\s*$"
+)
+RATIO_OR_DATE_RE = re.compile(r"^\s*\d+\s*[:/]\s*\d+\s*$|^\s*\d{8}\s*$")
+
+
+def _is_strong_body_dimension(item: ExtractedPdfText, page_w_px: float, page_h_px: float) -> bool:
+    """True for dimension-syntax text located in the drawing body.
+
+    Excludes the bottom title/tolerance-table band and the frame margins so
+    title-block numbers cannot masquerade as dimension text.
+    """
+    if len(item.bbox) != 4 or RATIO_OR_DATE_RE.match(item.text or ""):
+        return False
+    if not STRONG_DIMENSION_RE.search(item.text or ""):
+        return False
+    cx = (item.bbox[0] + item.bbox[2]) / 2.0
+    cy = (item.bbox[1] + item.bbox[3]) / 2.0
+    if cy > page_h_px * 0.80:
+        return False
+    if cx < page_w_px * 0.035 or cx > page_w_px * 0.965 or cy < page_h_px * 0.035:
+        return False
+    return True
+
+
 def extract_vector_pdf_pages(
     path: Path,
     *,
@@ -362,7 +418,7 @@ def extract_vector_pdf_pages(
                     spans = line.get("spans", [])
                     if not spans:
                         continue
-                    angle = _line_angle_deg(line.get("dir"))
+                    angle = _rotated_line_angle(page, line.get("dir"))
                     # Group contiguous spans on the same line sharing visibility mode
                     buckets: dict[str, list[tuple[dict[str, Any], str]]] = {
                         "vector_pdf_text": [],
@@ -388,11 +444,13 @@ def extract_vector_pdf_pages(
                             counts["garbled_skipped"] += 1
                             continue
                         route_spans = [s for s, _ in route_entries]
-                        xs0 = [float(s["bbox"][0]) * scale for s in route_spans]
-                        ys0 = [float(s["bbox"][1]) * scale for s in route_spans]
-                        xs1 = [float(s["bbox"][2]) * scale for s in route_spans]
-                        ys1 = [float(s["bbox"][3]) * scale for s in route_spans]
-                        bbox = [round(min(xs0), 2), round(min(ys0), 2), round(max(xs1), 2), round(max(ys1), 2)]
+                        raw_bbox = [
+                            min(float(s["bbox"][0]) for s in route_spans),
+                            min(float(s["bbox"][1]) for s in route_spans),
+                            max(float(s["bbox"][2]) for s in route_spans),
+                            max(float(s["bbox"][3]) for s in route_spans),
+                        ]
+                        bbox = _rotated_bbox(page, raw_bbox, scale)
                         is_basic = _is_enclosed_in_basic_box(bbox, vector_rects)
                         raw_items.append(
                             ExtractedPdfText(
@@ -418,12 +476,7 @@ def extract_vector_pdf_pages(
                         counts["garbled_skipped"] += 1
                         continue
                     rect = annot.rect
-                    bbox = [
-                        round(float(rect.x0) * scale, 2),
-                        round(float(rect.y0) * scale, 2),
-                        round(float(rect.x1) * scale, 2),
-                        round(float(rect.y1) * scale, 2),
-                    ]
+                    bbox = _rotated_bbox(page, [rect.x0, rect.y0, rect.x1, rect.y1], scale)
                     if bbox[2] <= bbox[0]:
                         bbox[2] = bbox[0] + 12.0
                     if bbox[3] <= bbox[1]:
@@ -447,6 +500,16 @@ def extract_vector_pdf_pages(
             total_chars = sum(len(item.text) for item in fused)
             has_numeric_content = any(any(ch.isdigit() for ch in item.text) for item in fused)
             dim_like_items = sum(1 for item in fused if _looks_like_vector_dimension_text(item.text))
+            # Dimensions drawn as outlines leave only title-block / notes /
+            # frame numbers in the text layer; those inflate dim_like_items
+            # (dates, tolerance tables, frame zone numbers) while the real
+            # dimensions never reach OCR. Count only strong dimension syntax
+            # in the drawing body (outside the title band and frame margins).
+            page_w_px = max(1.0, page.rect.width * scale)
+            page_h_px = max(1.0, page.rect.height * scale)
+            strong_dim_items = sum(
+                1 for item in fused if _is_strong_body_dimension(item, page_w_px, page_h_px)
+            )
             # Fall back to Channel C if all 3 layers are empty or lack real engineering text, or when a
             # geometry-heavy sheet carries only title-block/note prose with digits (e.g. "Test Model 1",
             # "nist_ctc_01_asme1_rd"): its dimension text was exported as outlines (SHX/CAD -> curves).
@@ -454,6 +517,7 @@ def extract_vector_pdf_pages(
                 len(fused) == 0
                 or (total_chars < 6 and not has_numeric_content)
                 or (dim_like_items < OUTLINED_TEXT_MIN_NUMERIC_ITEMS and drawing_count >= OUTLINED_TEXT_MIN_DRAWINGS)
+                or (strong_dim_items < OUTLINED_TEXT_MIN_NUMERIC_ITEMS and drawing_count >= OUTLINED_TEXT_MIN_DRAWINGS)
             )
 
             text_boxes = [

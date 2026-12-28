@@ -173,8 +173,10 @@ TITLE_OR_NOTE_TEXT_RE = re.compile(
     r"MATER[1I]AL|SCALE\s*1\s*[:：/]|DWG\.?\s*NO|DRAWING\s*NO|DRAWN|CHECKED|APPROVED|"
     r"DESIGNED|COMPANY|DENSITY|VOLUME|AREA\s*[:：]|WEIGHT|MASS\s*[:：]|"
     r"UNLESS\s*OTHERWISE|INTERPRET\s*DRAWING|REMOVE\s*ALL\s*BURRS|"
-    r"材料|比例|图号|审核|校对|设计|批准|公司|重量|密度|体积|面积|"
-    r"技术要求|技术说明|未注公差|去毛刺|锐边倒钝",
+    r"材料|材质|比例|图号|编码|名称|型号|图幅|页次|投影|版本|标记|修订|变更单号|"
+    r"审核|校对|设计|批准|公司|重量|密度|体积|面积|基本尺寸|"
+    r"技术要求|技术说明|未注公差|去毛刺|毛刺|锐边|表面处理|电泳|盐雾|数模|"
+    r"有害物质|禁用|试验方法|按QJ|QJ\s*/\s*GAC|的规定|中执行|执行。",
     re.IGNORECASE,
 )
 
@@ -195,8 +197,9 @@ def extract_dimensions(items: list[TextBox], *, dimensions_only: bool = False) -
     for item in items:
         if dimensions_only and is_title_or_note_text(item.text):
             continue
+        text = normalize_ocr_text(normalize_ocr_symbol_aliases(item.text))
         for pattern in (DIAMETER_RE, RADIUS_RE, ANGLE_RE, LINEAR_RE):
-            for match in pattern.finditer(item.text):
+            for match in pattern.finditer(text):
                 unit = match.groupdict().get("unit") or ("deg" if pattern is ANGLE_RE else None)
                 hits.append(
                     DimensionHit(
@@ -216,7 +219,8 @@ def extract_tolerances(items: list[TextBox], *, dimensions_only: bool = False) -
     for item in items:
         if dimensions_only and is_title_or_note_text(item.text):
             continue
-        for match in STACKED_RE.finditer(item.text):
+        text = normalize_ocr_text(normalize_ocr_symbol_aliases(item.text))
+        for match in STACKED_RE.finditer(text):
             hits.append(
                 ToleranceHit(
                     page=item.page,
@@ -229,7 +233,7 @@ def extract_tolerances(items: list[TextBox], *, dimensions_only: bool = False) -
                     source_text=item.text,
                 )
             )
-        for match in PLUS_MINUS_RE.finditer(item.text):
+        for match in PLUS_MINUS_RE.finditer(text):
             symbol = "±" if "±" in match.group("text") else "limit"
             lower = match.group("lower")
             hits.append(
@@ -244,7 +248,7 @@ def extract_tolerances(items: list[TextBox], *, dimensions_only: bool = False) -
                     source_text=item.text,
                 )
             )
-        for match in FIT_DIMENSION_RE.finditer(item.text):
+        for match in FIT_DIMENSION_RE.finditer(text):
             if not is_horizontal_text_bbox(item.bbox):
                 continue
             hits.append(
@@ -258,7 +262,7 @@ def extract_tolerances(items: list[TextBox], *, dimensions_only: bool = False) -
                 )
             )
         for pattern, kind in ((FIT_RE, "fit"), (GEOMETRIC_RE, "geometric")):
-            for match in pattern.finditer(item.text):
+            for match in pattern.finditer(text):
                 hits.append(
                     ToleranceHit(
                         page=item.page,
@@ -2159,7 +2163,10 @@ DECIMAL_COMMA_RE = re.compile(r"(?<=\d),(?=\d)")
 
 def normalize_ocr_text(text: str) -> str:
     # "∅" (U+2205 empty set) is what VLMs and some CAD fonts emit for the diameter sign.
-    return text.replace("＋", "+").replace("－", "-").replace("−", "-").replace("±", "±").replace("∅", "⌀").strip()
+    # Decimal commas ("111,41±0,5", "22,0") are how some CAD fonts / OCR render
+    # the decimal point; the dimension regexes expect a dot.
+    cleaned = text.replace("＋", "+").replace("－", "-").replace("−", "-").replace("±", "±").replace("∅", "⌀").strip()
+    return DECIMAL_COMMA_RE.sub(".", cleaned)
 
 
 REF_SUFFIX_ALIAS_RE = re.compile(r"^\s*(?P<lead>[Il|])?(?P<value>\d+(?:[.,]\d+)?)\s*\(?REF\)?\.?\s*$", re.IGNORECASE)
