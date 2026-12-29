@@ -369,6 +369,9 @@ def extract_gdt_candidates(
         and SURFACE_ROUGHNESS_RE.search(normalize_ocr_text(item.text)) is not None
         and len(normalize_ocr_text(item.text)) <= 20
     )
+    asymmetric, consumed_asymmetric = extract_asymmetric_stacked_tolerance_candidates(items, consumed_items)
+    consumed_items.update(consumed_asymmetric)
+    candidates.extend(asymmetric)
     inline_stacked, consumed_inline_stacked = extract_inline_stacked_tolerance_candidates(items, consumed_items)
     consumed_items.update(consumed_inline_stacked)
     candidates.extend(inline_stacked)
@@ -685,8 +688,17 @@ def extract_plain_body_dimension_candidates(
     candidates: list[GdtCandidate] = []
     consumed: set[int] = set()
     skipped = skipped_item_ids or set()
+    digit_heights = sorted(
+        min(item.bbox[2] - item.bbox[0], item.bbox[3] - item.bbox[1])
+        for item in items
+        if len(item.bbox) == 4 and any(ch.isdigit() for ch in item.text)
+    )
+    median_height = digit_heights[len(digit_heights) // 2] if len(digit_heights) >= 5 else 0.0
     for item in items:
         if id(item) in skipped or not is_plain_dimension_area(item, items) or len(item.bbox) != 4:
+            continue
+        # A speck far smaller than the drawing's text is a line fragment, not a size.
+        if median_height and max(item.bbox[2] - item.bbox[0], item.bbox[3] - item.bbox[1]) < 0.35 * median_height:
             continue
         if item.confidence is not None and item.confidence < 0.6:
             continue
@@ -1230,6 +1242,182 @@ INLINE_LIMIT_RE = re.compile(r"^(?P<first>\d{1,4}\.\d{1,4})\s*(?:/|\s)\s*(?P<sec
 INLINE_SINGLE_DEVIATION_RE = re.compile(
     rf"^(?P<count>\d{{1,2}}\s*[xX×]\s*)?(?P<prefix>[ΦφØ⌀R]?)\s*(?P<nominal>{NUMBER})\s+(?P<sign>[+\-])\s*(?P<value>{NUMBER})$"
 )
+
+
+# Asymmetric stacked tolerance with a zero deviation, common on Chinese CAD drawings:
+# "7.0" with superscript "+0.2" over subscript "-0", often followed by a "<B>" marker.
+# OCR flattens or splits it: "7.0+0²<B>" (the small 2 read as superscript, -0 lost),
+# "7.0-0'<B>" plus a separate small "+0.2" box, "07.0+0²<B>" (⌀ misread as 0), or a
+# vertical fragment cluster ("+0.2" / "9" / "0" / "0-" / "<8>"). One complete size
+# must become exactly one balloon, never fragments.
+ASYM_FLATTENED_RE = re.compile(
+    rf"^(?P<prefix>[ΦφØ⌀R]|0(?=\d))?\s*(?P<nominal>{NUMBER})\s*\+0[²2]\s*(?:<B>)?$",
+    re.IGNORECASE,
+)
+ASYM_MAIN_RE = re.compile(
+    rf"^(?P<prefix>[ΦφØ⌀R]|0(?=\d))?\s*(?P<nominal>{NUMBER})\s*[-−]\s*0\s*['’]?\s*(?:<B>)?$",
+    re.IGNORECASE,
+)
+ASYM_DEVIATION_RE = re.compile(r"^\+(?P<value>0\.\d{1,3})$")
+ASYM_FRAGMENT_RE = re.compile(r"^(?:\d|0[-−]|[-−]0|<[B8]>|B)$", re.IGNORECASE)
+
+
+def _asym_candidate(
+    page: int,
+    prefix: str,
+    nominal: str,
+    upper: str,
+    bbox: list[float],
+    source_text: str,
+    reason: str,
+    score: int = 94,
+) -> GdtCandidate:
+    diameter = "Φ" if prefix in {"Φ", "φ", "Ø", "⌀", "0"} else ("R" if prefix.upper() == "R" else "")
+    nominal = normalize_numeric_value(nominal)
+    return GdtCandidate(
+        page=page,
+        text=f"{diameter}{nominal} +{upper}/-0",
+        category=dimension_category(diameter, with_tolerance=True),
+        score=score,
+        status="selected",
+        reasons=[reason],
+        nominal=nominal,
+        upper=f"+{upper}",
+        lower="-0",
+        bbox=bbox,
+        source_text=source_text,
+    )
+
+
+def extract_asymmetric_stacked_tolerance_candidates(
+    items: list[TextBox],
+    consumed_items: set[int],
+) -> tuple[list[GdtCandidate], set[int]]:
+    candidates: list[GdtCandidate] = []
+    consumed: set[int] = set()
+
+    def available(item: TextBox) -> bool:
+        return id(item) not in consumed_items and id(item) not in consumed and len(item.bbox) == 4 and item.block != "title_block"
+
+    def clean(item: TextBox) -> str:
+        return re.sub(r"\s+", "", normalize_decimal_comma(normalize_ocr_text(item.text)))
+
+    # 1) Main box carrying "-0" plus a separate small "+0.x" deviation box next to it.
+    for item in items:
+        if not available(item):
+            continue
+        match = ASYM_MAIN_RE.fullmatch(clean(item))
+        if match is None:
+            continue
+        vertical = is_vertical_bbox(item.bbox)
+        height = max(1.0, min(item.bbox[2] - item.bbox[0], item.bbox[3] - item.bbox[1]))
+        partners: list[tuple[float, TextBox, str]] = []
+        for other in items:
+            if other is item or other.page != item.page or not available(other):
+                continue
+            dev = ASYM_DEVIATION_RE.fullmatch(clean(other))
+            if dev is None:
+                continue
+            # The deviation sits above the nominal (horizontal) or beside it (vertical),
+            # overlapping the main box along the reading direction.
+            if vertical:
+                overlap = min(item.bbox[3], other.bbox[3]) - max(item.bbox[1], other.bbox[1])
+                gap = max(item.bbox[0] - other.bbox[2], other.bbox[0] - item.bbox[2], 0.0)
+            else:
+                overlap = min(item.bbox[2], other.bbox[2]) - max(item.bbox[0], other.bbox[0])
+                gap = max(item.bbox[1] - other.bbox[3], other.bbox[1] - item.bbox[3], 0.0)
+            if overlap <= 0 or gap > 1.6 * height:
+                continue
+            partners.append((gap, other, dev.group("value")))
+        if not partners:
+            continue
+        _, partner, upper = min(partners, key=lambda entry: entry[0])
+        candidates.append(
+            _asym_candidate(
+                item.page,
+                match.group("prefix") or "",
+                match.group("nominal"),
+                upper,
+                merge_bbox(item.bbox, partner.bbox),
+                f"{item.text} {partner.text}",
+                "合并非对称堆叠公差主尺寸与上偏差为一个完整尺寸",
+            )
+        )
+        consumed.update((id(item), id(partner)))
+
+    # 2) Flattened single box: "7.0+0²<B>" / "07.0+0²<B>".
+    for item in items:
+        if not available(item):
+            continue
+        match = ASYM_FLATTENED_RE.fullmatch(clean(item))
+        if match is None:
+            continue
+        candidates.append(
+            _asym_candidate(
+                item.page,
+                match.group("prefix") or "",
+                match.group("nominal"),
+                "0.2",
+                item.bbox,
+                item.text,
+                "非对称堆叠公差被 OCR 压成一行，按 +0.2/-0 还原为一个完整尺寸，下偏差需人工复核",
+                score=86,
+            )
+        )
+        consumed.add(id(item))
+
+    # 3) Fragment cluster around a "+0.x" deviation: digits of the nominal plus
+    #    "-0"/"0-" and "<B>" read as separate small boxes (vertical text especially).
+    for dev_item in items:
+        if not available(dev_item):
+            continue
+        dev = ASYM_DEVIATION_RE.fullmatch(clean(dev_item))
+        if dev is None:
+            continue
+        height = max(1.0, min(dev_item.bbox[2] - dev_item.bbox[0], dev_item.bbox[3] - dev_item.bbox[1]))
+        reach = 3.2 * height
+        fragments = [
+            other
+            for other in items
+            if other is not dev_item
+            and other.page == dev_item.page
+            and available(other)
+            and ASYM_FRAGMENT_RE.fullmatch(clean(other))
+            and other.bbox[0] >= dev_item.bbox[0] - reach
+            and other.bbox[2] <= dev_item.bbox[2] + reach
+            and other.bbox[1] >= dev_item.bbox[1] - reach
+            and other.bbox[3] <= dev_item.bbox[3] + reach
+        ]
+        digits = [f for f in fragments if clean(f).isdigit()]
+        # "0-" loses its dash to symbol normalization upstream; a "<B>" marker
+        # plus a third digit fragment is the same evidence.
+        has_zero_dev = any("-" in f.text or "−" in f.text for f in fragments) or (
+            len(digits) >= 3 and any(clean(f).upper() in {"<B>", "<8>", "B"} for f in fragments)
+        )
+        if len(digits) < 2 or not has_zero_dev:
+            continue
+        # Reading order: vertical labels read bottom-to-top, horizontal left-to-right.
+        vertical = (dev_item.bbox[3] - dev_item.bbox[1]) >= (dev_item.bbox[2] - dev_item.bbox[0])
+        digits.sort(key=lambda f: -f.bbox[1] if vertical else f.bbox[0])
+        nominal = f"{clean(digits[0])}.{clean(digits[1])}"
+        merged = [dev_item] + fragments
+        bbox = dev_item.bbox
+        for fragment in fragments:
+            bbox = merge_bbox(bbox, fragment.bbox)
+        candidates.append(
+            _asym_candidate(
+                dev_item.page,
+                "",
+                nominal,
+                dev.group("value"),
+                bbox,
+                " ".join(item.text for item in merged),
+                "合并非对称堆叠公差碎片为一个完整尺寸",
+                score=88,
+            )
+        )
+        consumed.update(id(item) for item in merged)
+    return candidates, consumed
 
 
 def extract_inline_stacked_tolerance_candidates(

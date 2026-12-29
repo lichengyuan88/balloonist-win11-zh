@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Balloonist Win11 便携版启动器 v1.5 中文版。
+"""Balloonist Win11 便携版启动器 v1.6 中文版。
 
 双击「启动Balloonist.bat」后运行本文件：
 - 单实例锁：重复双击只打开已运行实例的浏览器页面，不再启动第二个服务

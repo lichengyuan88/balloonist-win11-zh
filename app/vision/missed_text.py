@@ -102,7 +102,10 @@ def find_uncovered_text_groups(
             continue
         box = [min(b[0] for b in members), min(b[1] for b in members), max(b[2] for b in members), max(b[3] for b in members)]
         long_side, short_side = max(box[2] - box[0], box[3] - box[1]), min(box[2] - box[0], box[3] - box[1])
-        if long_side > 10 * text_height or short_side > 2.6 * text_height:
+        # Diagonal labels (leader-line sizes at ~35°) have a tall axis-aligned box;
+        # allow them when the cluster is compact and made of several characters.
+        diagonal_label = len(members) >= 4 and short_side <= 4.2 * text_height and long_side <= 7 * text_height
+        if long_side > 10 * text_height or (short_side > 2.6 * text_height and not diagonal_label):
             continue
         if len(members) == 1:
             ratio = long_side / max(1, short_side)
@@ -157,21 +160,43 @@ def read_group(
     crop_h, crop_w = crop.shape[:2]
     # Vertical dimension text usually reads bottom-to-top (rotate clockwise); try the other way too.
     variants = [(-1, np.rot90(crop, k=-1)), (1, np.rot90(crop, k=1))] if vertical else [(0, crop)]
+    # Diagonal leader-line labels (~35°) are unreadable axis-aligned; also try
+    # rotating the crop level both ways. Their bbox stays the ink-group box.
+    diagonal = not vertical and (box[2] - box[0]) > 2 * text_height and (box[3] - box[1]) > 2 * text_height
+    rotated_variants: list[tuple[int, np.ndarray]] = []
+    if diagonal:
+        for angle in (35, -35):
+            center = (crop_w / 2, crop_h / 2)
+            matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
+            cos, sin = abs(matrix[0, 0]), abs(matrix[0, 1])
+            new_w, new_h = int(crop_h * sin + crop_w * cos), int(crop_h * cos + crop_w * sin)
+            matrix[0, 2] += new_w / 2 - center[0]
+            matrix[1, 2] += new_h / 2 - center[1]
+            rotated_variants.append(
+                (angle, cv2.warpAffine(crop, matrix, (new_w, new_h), borderValue=(255, 255, 255)))
+            )
     best: tuple[str, float, list[float]] | None = None
-    for k, variant in variants:
+    for k, variant in variants + rotated_variants:
         found = [item for item in ocr(np.ascontiguousarray(variant)) if item.text.strip() and len(item.bbox) == 4]
         if not found:
             continue
         text = " ".join(item.text.strip() for item in found)
         confidence = float(np.mean([item.confidence if item.confidence is not None else 0.0 for item in found]))
-        corners = [
-            _to_page((px, py), k, crop_w, crop_h, scale, (x1, y1))
-            for item in found
-            for px, py in ((item.bbox[0], item.bbox[1]), (item.bbox[2], item.bbox[3]))
-        ]
-        bbox = [min(c[0] for c in corners), min(c[1] for c in corners), max(c[0] for c in corners), max(c[1] for c in corners)]
-        if best is None or confidence > best[1]:
-            best = (text, confidence, [round(v, 1) for v in bbox])
+        if abs(k) == 35:
+            bbox = [float(box[0]), float(box[1]), float(box[2]), float(box[3])]
+        else:
+            corners = [
+                _to_page((px, py), k, crop_w, crop_h, scale, (x1, y1))
+                for item in found
+                for px, py in ((item.bbox[0], item.bbox[1]), (item.bbox[2], item.bbox[3]))
+            ]
+            bbox = [min(c[0] for c in corners), min(c[1] for c in corners), max(c[0] for c in corners), max(c[1] for c in corners)]
+        # Prefer a reading that looks like a complete size over a fragment.
+        score = confidence + (0.15 if re.search(r"\d[.,]\d", text) else 0.0)
+        if best is None or score > best[1]:
+            best = (text, score, [round(v, 1) for v in bbox])
+    if best is not None:
+        best = (best[0], min(best[1], 1.0), best[2])
     return best
 
 
