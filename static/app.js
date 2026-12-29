@@ -7926,6 +7926,40 @@ toggleRecognitionBoxesButton?.addEventListener("click", () => {
   window.localStorage.setItem("drawingOcrShowRecognitionBoxes", String(recognitionBoxesVisible));
   applyCanvasToggles();
 });
+
+// v1.7 手工修正醒目入口：添加尺寸（点击落泡）+ 删除选中气泡
+const manualAddDimensionButton = document.querySelector("#manual-add-dimension");
+const manualDeleteSelectedButton = document.querySelector("#manual-delete-selected");
+function syncManualEditButtons() {
+  const delBtn = document.querySelector("#manual-delete-selected");
+  if (delBtn) {
+    delBtn.disabled = !(selectedAnnotationNumbers.size || hasSelectedAnnotation());
+  }
+  const addBtn = document.querySelector("#manual-add-dimension");
+  if (addBtn) {
+    addBtn.setAttribute("aria-pressed", String(Boolean(window.drawingOcrClickBalloonMode)));
+  }
+}
+manualAddDimensionButton?.addEventListener("click", () => {
+  if (currentArtifacts.length === 0 || recognitionRunning) return;
+  document.querySelector("#click-balloon-toggle")?.click();
+  if (window.drawingOcrClickBalloonMode) {
+    currentStatusKey = null;
+    statusText.textContent = t("canvas.manualAddReady");
+  }
+  syncManualEditButtons();
+});
+manualDeleteSelectedButton?.addEventListener("click", () => {
+  let done = false;
+  if (selectedAnnotationNumbers.size) done = deleteSelectedAnnotations();
+  else if (hasSelectedAnnotation()) done = deleteSelectedAnnotation();
+  if (!done && !selectedAnnotationNumbers.size && !hasSelectedAnnotation()) {
+    statusText.textContent = t("canvas.manualDeleteNone");
+  }
+  syncManualEditButtons();
+});
+document.addEventListener("click", () => window.setTimeout(syncManualEditButtons, 0));
+document.addEventListener("keydown", () => window.setTimeout(syncManualEditButtons, 0));
 toggleDiagnostics?.addEventListener("change", () => {
   window.localStorage.setItem("drawingOcrDiagnostics", String(toggleDiagnostics.checked));
   applyCanvasToggles();

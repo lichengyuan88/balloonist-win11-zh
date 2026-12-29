@@ -1876,7 +1876,7 @@ select {
   display: none;
   pointer-events: none;
 }
-.show-overlay-controls .canvas-box-controls { display: block; }
+.show-overlay-controls .canvas-box-controls { display: flex; gap: 8px; }
 .recognition-boxes-button {
   pointer-events: auto;
   display: inline-flex;
@@ -9216,3 +9216,8 @@ body.theme-light {
   justify-content: center;
 }
 .protected-area-remove:hover { background: #dc2626; }
+
+.manual-edit-button[aria-pressed="true"] { background: #16a34a; color: #fff; }
+.manual-edit-button.danger { border-color: #dc2626; color: #991b1b; }
+.manual-edit-button.danger:hover:not(:disabled) { background: #fef2f2; }
+.manual-edit-button:disabled { opacity: .45; cursor: not-allowed; }
